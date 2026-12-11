@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EMSO — RF Transmitter Locator</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <div>
+      <div class="brand-name">EMSO</div>
+      <div class="brand-sub">RF transmitter detection &amp; geolocation</div>
+    </div>
+  </div>
+
+  <div class="chips">
+    <button class="chip" id="rxChip" title="Receiver position">
+      <span class="dot" id="rxDot"></span><span id="rxText">Receiver: not set</span>
+    </button>
+    <span class="chip static" id="sdrChip"><span class="dot" id="sdrDot"></span><span id="sdrText">SDR: checking…</span></span>
+    <span class="chip static" id="modelChip"><span class="dot" id="modelDot"></span><span id="modelText">AI model: training…</span></span>
+  </div>
+
+  <div class="menu-wrap">
+    <button class="btn primary" id="analyseBtn" aria-haspopup="true" aria-expanded="false">Analyse signal ▾</button>
+    <div class="menu" id="analyseMenu" hidden>
+      <button class="menu-item" id="menuLive">
+        <strong>1. Live from SDR</strong>
+        <span id="menuLiveSub">Scan the walkie-talkie bands with the RTL-SDR</span>
+      </button>
+      <button class="menu-item" id="menuFile">
+        <strong>2. From uploaded file</strong>
+        <span>Open an IQ capture (.cf32 / .dat / .sigmf-data / .cu8 …)</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- LEFT: detected signals -->
+  <aside class="panel signals">
+    <div class="panel-head">
+      <h2>Detected signals</h2>
+      <div class="muted small" id="sourceLabel">Nothing analysed yet.</div>
+    </div>
+    <div id="liveControls" class="live-controls" hidden>
+      <span class="pulse" aria-hidden="true"></span>
+      <span id="liveState" class="small">Scanning…</span>
+      <button class="btn ghost small" id="liveStopBtn">Stop</button>
+    </div>
+    <ul class="signal-list" id="signalList" role="listbox" aria-label="Detected signals"></ul>
+    <div class="empty" id="signalsEmpty">
+      Use <strong>Analyse signal</strong> to scan live or open a capture file.
+    </div>
+  </aside>
+
+  <!-- CENTER: spectrum / map -->
+  <section class="panel center">
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="map" role="tab">Map</button>
+      <button class="tab" data-tab="spectrum" role="tab">Spectrum</button>
+    </div>
+    <div class="tab-body" id="tab-spectrum" hidden>
+      <div class="chart-head">
+        <div>
+          <div class="chart-title" id="chartTitle">Spectrum</div>
+          <div class="muted small" id="chartSub">Strongest level reached at each frequency during the capture.</div>
+        </div>
+      </div>
+      <div class="chart-wrap" id="chartWrap">
+        <canvas id="spectrum"></canvas>
+        <div class="tooltip" id="chartTip" hidden></div>
+        <div class="empty center-empty" id="chartEmpty">No capture loaded.</div>
+      </div>
+    </div>
+    <div class="tab-body" id="tab-map">
+      <div class="map-banner" id="mapBanner" hidden></div>
+      <div id="map"></div>
+    </div>
+  </section>
+
+  <!-- RIGHT: analysis -->
+  <aside class="panel analysis" id="analysisPanel">
+    <div class="panel-head"><h2>Signal analysis</h2></div>
+    <div class="empty" id="analysisEmpty">Click a detected signal to analyse it.</div>
+    <div id="analysisBody" hidden></div>
+  </aside>
+</main>
+
+<!-- Capture-parameters dialog (uploaded file) -->
+<dialog id="fileDialog">
+  <form method="dialog" id="fileForm">
+    <h3>Capture details</h3>
+    <p class="muted small" id="fileInfo"></p>
+    <p class="note" id="metaNote" hidden></p>
+
+    <fieldset>
+      <legend>Recording</legend>
+      <div class="grid2">
+        <label>Centre frequency (MHz)<input name="center_freq_mhz" type="number" step="any" required></label>
+        <label>Sample rate (samples/s)<input name="sample_rate_hz" type="number" step="any" required></label>
+        <label>Sample format
+          <select name="datatype">
+            <option value="cf32_le">complex float32 (GNU Radio File Sink)</option>
+            <option value="ci16_le">complex int16</option>
+            <option value="cu8">complex uint8 (rtl_sdr tool)</option>
+            <option value="ci8">complex int8 (HackRF)</option>
+          </select>
+        </label>
+        <label>Receiver gain (dB, optional)<input name="gain_db" type="number" step="any"></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Where the receiver was</legend>
+      <div class="grid2">
+        <label>Latitude<input name="rx_lat" type="number" step="any" placeholder="e.g. -1.6800"></label>
+        <label>Longitude<input name="rx_lon" type="number" step="any" placeholder="e.g. 29.2600"></label>
+        <label>Antenna bearing (°, 0 = North)<input name="bearing_deg" type="number" step="any" min="0" max="360" placeholder="blank = unknown"></label>
+        <label>Bearing uncertainty (±°)<input name="bearing_unc_deg" type="number" step="any" placeholder="15"></label>
+      </div>
+      <button type="button" class="btn ghost small" id="useRxBtn">Use current receiver position</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Distance calibration <span class="muted small">(needed for distance)</span></legend>
+      <div class="grid3">
+        <label>Reference power (dBFS)<input name="cal_ref_power_dbfs" type="number" step="any"></label>
+        <label>…measured at (m)<input name="cal_ref_distance_m" type="number" step="any"></label>
+        <label>Path-loss exponent<input name="cal_path_loss_exponent" type="number" step="any" placeholder="2.7"></label>
+      </div>
+      <button type="button" class="btn ghost small" id="useCalBtn">Use my saved calibration</button>
+    </fieldset>
+
+    <label class="check"><input type="checkbox" name="save_meta" checked> Save these details next to the file (.sigmf-meta) so they load automatically next time</label>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn ghost" formnovalidate>Cancel</button>
+      <button value="ok" class="btn primary" id="fileOk">Analyse file</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Live SDR dialog -->
+<dialog id="liveDialog">
+  <form method="dialog" id="liveForm">
+    <h3>Live capture from SDR</h3>
+    <p class="note" id="liveDriverNote"></p>
+    <fieldset>
+      <legend>Bands to scan</legend>
+      <div id="bandList"></div>
+    </fieldset>
+    <label>Tuner gain (dB, fixed — must match your calibration)<input name="gain_db" type="number" step="0.1"></label>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn ghost" formnovalidate>Close</button>
+      <button value="ok" class="btn primary" id="liveStartBtn">Start scanning</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Record one live signal -->
+<dialog id="recordDialog">
+  <form method="dialog" id="recordForm">
+    <h3>Record &amp; analyse <span id="recordFreq"></span></h3>
+    <p class="muted small">Point the directional antenna at the strongest signal, then record.</p>
+    <div class="grid2">
+      <label>Seconds to record<input name="seconds" type="number" value="5" min="1" max="60"></label>
+      <label>Antenna bearing (°, 0 = North)<input name="bearing_deg" type="number" step="any" min="0" max="360" placeholder="blank = unknown"></label>
+      <label>Bearing uncertainty (±°)<input name="bearing_unc_deg" type="number" step="any" placeholder="15"></label>
+    </div>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn ghost" formnovalidate>Cancel</button>
+      <button value="ok" class="btn primary">Record</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Receiver position -->
+<dialog id="rxDialog">
+  <form method="dialog" id="rxForm">
+    <h3>Receiver position</h3>
+    <p class="muted small">Used in this order: GPS module → this computer's location → typed position.</p>
+    <fieldset>
+      <legend>This computer's location (Windows)</legend>
+      <label class="check"><input type="checkbox" id="winlocEnabled"> Fetch my position automatically (refreshes every 30 s)</label>
+      <div class="row">
+        <button type="button" class="btn ghost small" id="winlocNowBtn">Locate now</button>
+        <span class="small muted" id="winlocState"></span>
+      </div>
+      <p class="small muted" style="margin:8px 0 0">Windows reports where the fix came from. Without a GPS chip it uses
+        Wi-Fi positioning (good in towns, ~20–150 m) or the internet address (often kilometres off — not usable for locating).</p>
+    </fieldset>
+    <fieldset>
+      <legend>GPS module (ESP32 / NMEA over USB)</legend>
+      <div class="grid2">
+        <label>Port<select name="port" id="gpsPort"></select></label>
+        <label>Baud <span class="muted">(115200 = ESP32 bridge, 9600 = bare GPS)</span><input name="baud" type="number" value="115200"></label>
+      </div>
+      <div class="row">
+        <button type="button" class="btn ghost small" id="gpsConnectBtn">Connect</button>
+        <button type="button" class="btn ghost small" id="gpsRefreshBtn">Refresh ports</button>
+        <span class="small muted" id="gpsState"></span>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Typed position (used only when neither of the above has a fix)</legend>
+      <div class="grid2">
+        <label>Latitude<input name="lat" type="number" step="any"></label>
+        <label>Longitude<input name="lon" type="number" step="any"></label>
+      </div>
+    </fieldset>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn ghost" formnovalidate>Cancel</button>
+      <button value="ok" class="btn primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Calibration -->
+<dialog id="calDialog">
+  <form method="dialog" id="calForm">
+    <h3>Calibrate distance from this signal</h3>
+    <p class="muted small">Only do this when the transmitter was at a distance you measured
+      (e.g. a teammate's walkie-talkie 20 m away). Its received power becomes the reference
+      for every later distance estimate at the same gain.</p>
+    <div class="grid2">
+      <label>Measured distance (m)<input name="distance" type="number" step="any" min="1" required></label>
+      <label>Path-loss exponent<input name="exponent" type="number" step="any" value="2.7"></label>
+    </div>
+    <p class="small muted">Exponent guide: 2.0 open field · 2.7 suburban · 3–4 dense town / forest.</p>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn ghost" formnovalidate>Cancel</button>
+      <button value="ok" class="btn primary">Save calibration</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" hidden></div>
+<div class="busy" id="busy" hidden><div class="spinner"></div><div id="busyText">Working…</div></div>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

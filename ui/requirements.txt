@@ -1,0 +1,9 @@
+numpy
+scipy
+scikit-learn
+pywebview>=6
+pyserial     # GPS module (NMEA over USB serial)
+pyrtlsdr     # live RTL-SDR; also needs the librtlsdr driver installed
+winrt-runtime                       # this computer's own position (Windows Location Service)
+winrt-Windows.Devices.Geolocation
+winrt-Windows.Foundation

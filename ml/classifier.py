@@ -93,6 +93,109 @@ def build_dataset():
     return np.array(X), np.array(y)
 
 
+# ---------------------------------------------------------------------------
+# Channel-level training set (what the dashboard actually classifies).
+# The app first shifts a detected signal to 0 Hz, resamples it to CH_FS and
+# low-pass filters it to one radio channel. A model trained on the generic
+# windows above has never seen filtered, real-SNR channels like that and
+# confused weak NBFM with AM. So these generators produce realistic walkie-
+# talkie parameters (voice-band audio, 1.5-5 kHz FM deviation, tuning offsets
+# like a cheap SDR's crystal error, SNR 0-25 dB) and pass signal+noise through
+# the SAME channel filter before extracting the SAME features.
+# ---------------------------------------------------------------------------
+CH_FS = 48000.0
+CH_CUTOFF = 6000.0
+
+
+def _channel_filter(x):
+    from scipy.signal import firwin, lfilter
+    return lfilter(firwin(129, CH_CUTOFF, fs=CH_FS), 1.0, x)
+
+
+def _voice_like(n):
+    """Sum of 1-3 voice-band tones with a slow syllable-rate envelope, peak 1."""
+    t = np.arange(n) / CH_FS
+    m = np.zeros(n)
+    for _ in range(RNG.integers(1, 4)):
+        m += RNG.uniform(0.3, 1.0) * np.sin(2 * np.pi * RNG.uniform(300, 3000) * t + RNG.uniform(0, 6.3))
+    m *= 0.6 + 0.4 * np.sin(2 * np.pi * RNG.uniform(2, 6) * t + RNG.uniform(0, 6.3))
+    return m / (np.abs(m).max() + 1e-12)
+
+
+def _ch_window(sig, snr_db, n):
+    pad = 256  # let the filter settle, then keep exactly n samples
+    noise = (RNG.normal(size=len(sig)) + 1j * RNG.normal(size=len(sig))) / np.sqrt(2)
+    x = _channel_filter(sig + noise * 10 ** (-snr_db / 20))[pad:pad + n]
+    # No mean subtraction here: in a channel already shifted to 0 Hz the mean
+    # IS the carrier (FM's carrier component), not an SDR DC offset. Removing
+    # it made FM windows look like AM.
+    return x / (np.abs(x).mean() + 1e-12)
+
+
+def gen_am_channel(n=WINDOW):
+    N = n + 256
+    t = np.arange(N) / CH_FS
+    env = 1 + RNG.uniform(0.3, 0.95) * _voice_like(N)
+    sig = env * np.exp(1j * (2 * np.pi * RNG.uniform(-3500, 3500) * t + RNG.uniform(0, 6.3)))
+    return _ch_window(sig / np.sqrt(np.mean(np.abs(sig) ** 2)), RNG.uniform(0, 25), n)
+
+
+def gen_fm_channel(n=WINDOW):
+    N = n + 256
+    t = np.arange(N) / CH_FS
+    dev = RNG.uniform(1500, 5000)
+    phase = 2 * np.pi * RNG.uniform(-3500, 3500) * t + 2 * np.pi * dev * np.cumsum(_voice_like(N)) / CH_FS
+    return _ch_window(np.exp(1j * phase), RNG.uniform(0, 25), n)
+
+
+def gen_noise_channel(n=WINDOW):
+    """No signal: just receiver noise through the channel filter."""
+    N = n + 256
+    noise_only = (RNG.normal(size=N) + 1j * RNG.normal(size=N)) / np.sqrt(2)
+    return _ch_window(noise_only, 60.0, n)  # 60 dB "SNR" = the noise itself dominates
+
+
+def _moving_avg(x, k=16):
+    return np.convolve(x, np.ones(k) / k, mode="valid")
+
+
+def extract_channel_features(x):
+    """
+    12 features for a channel window (complex, scaled to unit mean amplitude).
+    Beyond plain envelope/frequency spread, they ask whether that variation is
+    STRUCTURED like voice (survives smoothing, sits below ~4 kHz) or is random
+    noise jitter -- which is what separates weak FM from AM.
+    """
+    from scipy.stats import kurtosis
+    amp = np.abs(x)
+    amp = amp / (amp.mean() + 1e-12)
+    f = np.angle(x[1:] * np.conj(x[:-1]))          # instantaneous frequency
+    amp_s, f_s = _moving_avg(amp), _moving_avg(f)   # voice-band (smoothed) parts
+    spec = np.abs(np.fft.fft(x))
+    mean_mag = spec.mean() + 1e-12
+    env_spec = np.abs(np.fft.rfft(amp - amp.mean()))
+    f_spec = np.abs(np.fft.rfft(f - f.mean()))
+    low = len(env_spec) // 6                        # ~ below 4 kHz at 48 kS/s
+    return np.array([
+        amp.std(), f.std(), amp_s.std(), f_s.std(),
+        amp_s.std() / (amp.std() + 1e-12), f_s.std() / (f.std() + 1e-12),
+        kurtosis(amp), kurtosis(f),
+        env_spec[1:low].sum() / (env_spec[1:].sum() + 1e-12),
+        f_spec[1:low].sum() / (f_spec[1:].sum() + 1e-12),
+        spec.max() / mean_mag,
+        np.exp(np.mean(np.log(spec + 1e-12))) / mean_mag,
+    ])
+
+
+def build_channel_dataset(n_per_class=N_PER_CLASS * 2):
+    X, y = [], []
+    for label, gen in (("AM", gen_am_channel), ("NBFM", gen_fm_channel), ("NOISE", gen_noise_channel)):
+        for _ in range(n_per_class):
+            X.append(extract_channel_features(gen()))
+            y.append(label)
+    return np.array(X), np.array(y)
+
+
 def load_real_capture(path, n_windows=20, window=WINDOW, skip=20000):
     """Reads GNU Radio's 'complex' binary format: interleaved float32 I,Q,I,Q...
     Deliberately uses plain Python file reading + np.frombuffer, NOT
