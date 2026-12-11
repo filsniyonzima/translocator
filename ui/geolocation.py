@@ -4,8 +4,8 @@ Converts signal strength (dBm) to an estimated distance, then combines
 3+ (position, distance) readings to estimate the transmitter's location
 via linear-algebra trilateration (no scipy needed, just numpy).
 
-This same module will later take GPS coordinates instead of manually-entered
-local coordinates, and radio RSSI instead of Wi-Fi RSSI -- the math doesn't change.
+Works on the receiver's real GPS position and the RF transmitter's RSSI
+(VHF/UHF), converted to local meters for the math.
 """
 import math
 import numpy as np
@@ -17,8 +17,8 @@ def rssi_to_distance(rssi_dbm, rssi_ref_at_1m=-40, path_loss_exponent=2.7):
     an estimated distance in meters.
 
     rssi_ref_at_1m: the signal strength you'd measure exactly 1 meter from
-        the source. -40 dBm is a common default for Wi-Fi; you can calibrate
-        this by standing exactly 1m from your router and reading its RSSI.
+        the source. -40 dBm is only a starting default; calibrate it by
+        standing exactly 1m from the transmitter and reading its RSSI.
     path_loss_exponent: how fast signal fades with distance.
         ~2.0 = free space/outdoors, ~2.7-3.5 = indoors with walls/furniture.
     """
@@ -69,6 +69,38 @@ def local_to_latlon(origin_lat, origin_lon, x, y):
     return lat, lon
 
 
+def latlon_to_local(origin_lat, origin_lon, lat, lon):
+    """
+    The reverse of local_to_latlon(): converts a real GPS point into a local
+    (x, y) meter offset from an origin point. Needed so that several real
+    receiver GPS fixes (one per capture) can be fed into trilaterate(),
+    which works in flat local meters, not lat/lon degrees.
+    """
+    meters_per_degree_lat = 111320.0
+    meters_per_degree_lon = 111320.0 * math.cos(math.radians(origin_lat))
+
+    y = (lat - origin_lat) * meters_per_degree_lat
+    x = (lon - origin_lon) * meters_per_degree_lon
+    return x, y
+
+
+def bearing_distance_to_latlon(origin_lat, origin_lon, bearing_deg, distance_m):
+    """
+    Single-receiver estimate: given the receiver's real GPS position, a
+    bearing in degrees (0=North, 90=East, measured by hand-rotating the
+    directional antenna to the strongest signal), and a distance estimate
+    in meters, returns the estimated transmitter lat/lon.
+
+    This is the "one receiver only" path -- less precise than multi-point
+    trilateration, but it's what the hardware can produce standing in one
+    spot, which is the realistic field case.
+    """
+    bearing_rad = math.radians(bearing_deg)
+    x = distance_m * math.sin(bearing_rad)   # east component
+    y = distance_m * math.cos(bearing_rad)   # north component
+    return local_to_latlon(origin_lat, origin_lon, x, y)
+
+
 if __name__ == "__main__":
     # Quick self-test with made-up numbers: a transmitter actually at (5, 5)
     test_points = [
@@ -78,3 +110,13 @@ if __name__ == "__main__":
     ]
     est = trilaterate(test_points)
     print(f"Test trilateration result: {est} (should be close to (5.0, 5.0))")
+
+    # Round-trip test: local_to_latlon then latlon_to_local should cancel out.
+    origin = (-1.9441, 30.0619)  # Kigali, as an arbitrary real-world origin
+    lat2, lon2 = local_to_latlon(origin[0], origin[1], x=120.0, y=-45.0)
+    x2, y2 = latlon_to_local(origin[0], origin[1], lat2, lon2)
+    print(f"Round-trip test: expected (120.0, -45.0), got ({x2:.3f}, {y2:.3f})")
+
+    # Single-receiver bearing+distance test.
+    est_lat, est_lon = bearing_distance_to_latlon(origin[0], origin[1], bearing_deg=45, distance_m=200)
+    print(f"Bearing-only estimate from one receiver: ({est_lat:.6f}, {est_lon:.6f})")

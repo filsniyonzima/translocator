@@ -4,3 +4,11 @@ signal-processing/*.py
 .venv/ 
 __pycache__/ 
 signal-processing/*.dat 
+ui/captures/
+signal-processing/*.cf32
+firmware/backup/*.bin
+# SigMF sidecars here hold receiver positions (private) or describe ignored data files
+signal-processing/*.sigmf-meta
+# PlatformIO generates these with absolute paths of this machine
+firmware/gps_bridge/.vscode/c_cpp_properties.json
+firmware/gps_bridge/.vscode/launch.json
