@@ -53,9 +53,9 @@ hardware**. Steps, in order:
 
 ## Small things left
 
-- [ ] Merge the branch `pywebview-dashboard-gps` into `main` on GitHub
+- [x] Merge the branch `pywebview-dashboard-gps` into `main` on GitHub
       (open a pull request, then Merge).
-- [ ] Delete `signal-processing/real_capture.dat.sigmf-meta` on the laptop.
+- [x] Delete `signal-processing/real_capture.dat.sigmf-meta` on the laptop.
       It has the wrong frequency (446.05 MHz) and a private position. It is
       git-ignored, so it never uploads.
 - [ ] Get a GPS fix outdoors at least once before the defense.
